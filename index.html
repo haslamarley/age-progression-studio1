@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Age Progression Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#10131b;--panel:#1a2030;--line:#30394d;--muted:#aab4c8;--accent:#73c7ff}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#10131b,#182338);color:#f4f7fc;font:15px system-ui,Arial,sans-serif}
+main{max-width:980px;margin:auto;padding:22px 16px 40px}h1{font-size:clamp(25px,5vw,36px);margin:0 0 6px}.sub{color:var(--muted);margin:0 0 20px;line-height:1.5}
+.layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(270px,.85fr);gap:16px}
+.panel{background:rgba(26,32,48,.94);border:1px solid var(--line);border-radius:18px;padding:16px;box-shadow:0 12px 35px #0003}
+.preview{background:#080b11;border-radius:14px;overflow:hidden;aspect-ratio:4/5;display:grid;place-items:center;position:relative}
+canvas{width:100%;height:100%;object-fit:contain}.empty{color:#8995aa;text-align:center;padding:24px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+button,.filelabel{border:0;border-radius:11px;padding:12px 15px;background:var(--accent);color:#08131c;font-weight:700;cursor:pointer}
+button.secondary,.filelabel.secondary{background:#303b50;color:#f4f7fc}button:disabled{opacity:.45;cursor:not-allowed}
+input[type=file]{display:none}label{display:block;font-weight:650;margin:14px 0 7px}input[type=range]{width:100%;accent-color:var(--accent)}
+small,.hint{color:var(--muted);line-height:1.45}.value{float:right;color:#d9edff;font-variant-numeric:tabular-nums}
+select,input[type=number]{background:#111827;color:white;border:1px solid var(--line);padding:10px;border-radius:9px}
+.status{min-height:22px;color:#b8e4ff;margin-top:10px}.progress{height:7px;background:#30394d;border-radius:9px;overflow:hidden;margin-top:9px}.bar{height:100%;width:0;background:var(--accent)}
+.note{font-size:13px;color:#aab4c8;margin-top:14px;line-height:1.5}
+@media(max-width:760px){.layout{grid-template-columns:1fr}main{padding:16px 12px 30px}.preview{aspect-ratio:3/4}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Age Progression Studio</h1>
+  <p class="sub">Buat video perubahan usia secara bertahap dari satu foto. Pilih foto, atur rentang usia, lalu rekam hasil animasinya.</p>
+  <div class="layout">
+    <section class="panel">
+      <div class="preview" id="preview"><div class="empty" id="empty">Pilih foto wajah untuk memulai.<br><small>Gunakan foto yang jelas, menghadap kamera, dan mendapat izin pemiliknya.</small></div><canvas id="canvas" hidden></canvas></div>
+      <div class="row">
+        <label class="filelabel" for="photo">Pilih foto</label><input id="photo" type="file" accept="image/*">
+        <button class="secondary" id="previewBtn" disabled>Putar pratinjau</button>
+        <button class="secondary" id="stopBtn" disabled>Berhenti</button>
+      </div>
+      <div class="row">
+        <button id="recordBtn" disabled>Rekam video</button>
+        <a id="download" hidden download="progresi-usia.webm"><button class="secondary">Unduh video</button></a>
+      </div>
+      <div class="progress"><div class="bar" id="bar"></div></div>
+      <div class="status" id="status">Belum ada foto.</div>
+    </section>
+    <aside class="panel">
+      <label for="startAge">Usia awal <span class="value" id="startVal">5 tahun</span></label>
+      <input id="startAge" type="range" min="1" max="40" value="5">
+      <label for="endAge">Usia akhir <span class="value" id="endVal">80 tahun</span></label>
+      <input id="endAge" type="range" min="20" max="100" value="80">
+      <label for="duration">Durasi video <span class="value" id="durationVal">12 detik</span></label>
+      <input id="duration" type="range" min="5" max="30" value="12">
+      <label for="quality">Kualitas rekaman</label>
+      <select id="quality"><option value="high">Tinggi (720p)</option><option value="medium" selected>Sedang (540p)</option><option value="low">Ringan (360p)</option></select>
+      <p class="note">Catatan: efek pada halaman ini adalah simulasi visual bertahap (warna rambut, garis halus, tekstur, dan bintik usia). Ini bukan AI pengubah wajah yang memahami struktur wajah, sehingga hasilnya tidak menjamin prediksi penampilan asli seseorang saat tua.</p>
+      <p class="note">Gunakan foto diri sendiri atau foto yang Anda punya izin untuk edit. Pemrosesan dilakukan di browser; foto tidak diunggah ke server.</p>
+    </aside>
+  </div>
+</main>
+<script>
+const photo=document.getElementById('photo'), canvas=document.getElementById('canvas'), ctx=canvas.getContext('2d');
+const empty=document.getElementById('empty'), statusEl=document.getElementById('status'), bar=document.getElementById('bar');
+const previewBtn=document.getElementById('previewBtn'),stopBtn=document.getElementById('stopBtn'),recordBtn=document.getElementById('recordBtn'),download=document.getElementById('download');
+const startAge=document.getElementById('startAge'),endAge=document.getElementById('endAge'),duration=document.getElementById('duration'),quality=document.getElementById('quality');
+let img=null, raf=0, playing=false, recorder=null, chunks=[], startTime=0, stream=null, recording=false;
+
+function updateLabels(){
+ document.getElementById('startVal').textContent=startAge.value+' tahun';
+ document.getElementById('endVal').textContent=endAge.value+' tahun';
+ document.getElementById('durationVal').textContent=duration.value+' detik';
+ if(+endAge.value<=+startAge.value){endAge.value=+startAge.value+1;document.getElementById('endVal').textContent=endAge.value+' tahun';}
+}
+[startAge,endAge,duration].forEach(x=>x.addEventListener('input',updateLabels)); updateLabels();
+
+photo.addEventListener('change',e=>{
+ const f=e.target.files[0]; if(!f)return;
+ const url=URL.createObjectURL(f); const im=new Image();
+ im.onload=()=>{img=im;canvas.hidden=false;empty.hidden=true;fitCanvas();draw(0);previewBtn.disabled=false;recordBtn.disabled=false;statusEl.textContent='Foto siap. Tekan Putar pratinjau atau Rekam video.';URL.revokeObjectURL(url);};
+ im.onerror=()=>statusEl.textContent='Foto tidak dapat dibuka.';
+ im.src=url;
+});
+function fitCanvas(){
+ const q=quality.value; const max=q==='high'?1280:q==='medium'?960:640;
+ const scale=Math.min(1,max/Math.max(img.naturalWidth,img.naturalHeight));
+ canvas.width=Math.max(2,Math.round(img.naturalWidth*scale));canvas.height=Math.max(2,Math.round(img.naturalHeight*scale));
+}
+quality.addEventListener('change',()=>{if(img){fitCanvas();draw(0);}});
+function seeded(n){let x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x);}
+function draw(t){
+ if(!img)return;
+ const w=canvas.width,h=canvas.height,age=+startAge.value+(+endAge.value- +startAge.value)*t;
+ ctx.clearRect(0,0,w,h);
+ ctx.drawImage(img,0,0,w,h);
+ const strength=Math.max(0,Math.min(1,(age-22)/65));
+ if(strength<=0)return;
+ // Aging tone and texture
+ ctx.save();
+ ctx.globalCompositeOperation='saturation';ctx.fillStyle=`rgba(115,105,92,${strength*.42})`;ctx.fillRect(0,0,w,h);
+ ctx.globalCompositeOperation='multiply';ctx.fillStyle=`rgba(125,105,85,${strength*.10})`;ctx.fillRect(0,0,w,h);
+ // Approximate face area in the upper-middle of portrait; effect is intentionally subtle.
+ const cx=w*.5, cy=h*.39, fw=w*.34, fh=h*.25;
+ // Fine forehead and eye-area lines
+ ctx.globalCompositeOperation='source-over';
+ for(let i=0;i<Math.round(strength*7);i++){
+   const yy=cy-fh*.42+i*fh*.105;
+   ctx.beginPath();ctx.moveTo(cx-fw*.42,yy);
+   ctx.quadraticCurveTo(cx,yy+(i%2?1:-1)*fh*.018,cx+fw*.42,yy+fh*.004);
+   ctx.strokeStyle=`rgba(75,54,45,${.08+strength*.13})`;ctx.lineWidth=Math.max(1,w/650);ctx.stroke();
+ }
+ // Eye-corner creases
+ for(const side of [-1,1]){
+   for(let j=0;j<3;j++){
+    ctx.beginPath();ctx.moveTo(cx+side*fw*.29,cy+fh*.05+j*fh*.045);
+    ctx.quadraticCurveTo(cx+side*fw*.43,cy+fh*.09+j*fh*.05,cx+side*fw*.48,cy+fh*.14+j*fh*.05);
+    ctx.strokeStyle=`rgba(75,52,43,${strength*.16})`;ctx.lineWidth=Math.max(1,w/700);ctx.stroke();
+   }
+ }
+ // Age spots (deterministic, restrained)
+ for(let i=0;i<Math.floor(strength*30);i++){
+   const x=cx+(seeded(i+4)-.5)*fw*.85,y=cy+(seeded(i+91)-.5)*fh*1.45,r=(1+seeded(i+22)*2.3)*w/900;
+   ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=`rgba(112,78,48,${strength*.18})`;ctx.fill();
+ }
+ // Soft gray-hair effect along the upper hairline region
+ const grad=ctx.createLinearGradient(0,0,0,cy-fh*.48);
+ grad.addColorStop(0,`rgba(225,225,220,${strength*.08})`);grad.addColorStop(1,`rgba(230,230,225,${strength*.42})`);
+ ctx.fillStyle=grad;ctx.fillRect(cx-fw*.56,cy-fh*.92,fw*1.12,fh*.25);
+ // Subtle overall texture/grain
+ ctx.globalCompositeOperation='soft-light';
+ for(let i=0;i<Math.floor(strength*500);i++){
+   const x=seeded(i+200)*w,y=seeded(i+900)*h;
+   ctx.fillStyle=i%2?'rgba(255,255,255,.12)':'rgba(0,0,0,.12)';ctx.fillRect(x,y,1.2,1.2);
+ }
+ ctx.restore();
+}
+function frame(now){
+ if(!playing)return;
+ const elapsed=(now-startTime)/1000, d=+duration.value, t=Math.min(1,elapsed/d);
+ draw(t);bar.style.width=(t*100)+'%';statusEl.textContent=`Usia simulasi: ${Math.round(+startAge.value+(+endAge.value- +startAge.value)*t)} tahun`;
+ if(t>=1){playing=false;stopBtn.disabled=true;previewBtn.disabled=false;if(recording)finishRecording();else statusEl.textContent='Pratinjau selesai.';return;}
+ raf=requestAnimationFrame(frame);
+}
+function startPlayback(isRecord=false){
+ if(!img||playing)return;
+ playing=true;recording=isRecord;startTime=performance.now();previewBtn.disabled=true;stopBtn.disabled=false;bar.style.width='0%';
+ if(isRecord){
+   chunks=[];stream=canvas.captureStream(30);
+   let mime='video/webm;codecs=vp9';if(!MediaRecorder.isTypeSupported(mime))mime='video/webm';
+   try{recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:quality.value==='high'?5000000:quality.value==='medium'?2500000:1000000});}
+   catch(e){statusEl.textContent='Perekaman tidak didukung browser ini.';playing=false;recording=false;previewBtn.disabled=false;stopBtn.disabled=true;return;}
+   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+   recorder.onstop=()=>{const blob=new Blob(chunks,{type:'video/webm'});const url=URL.createObjectURL(blob);download.href=url;download.hidden=false;statusEl.textContent='Video selesai dibuat. Tekan Unduh video.';stream?.getTracks().forEach(tr=>tr.stop());};
+   recorder.start();
+ }
+ raf=requestAnimationFrame(frame);
+}
+function finishRecording(){if(recorder&&recorder.state!=='inactive')recorder.stop();recording=false;previewBtn.disabled=false;stopBtn.disabled=true;}
+previewBtn.addEventListener('click',()=>startPlayback(false));
+recordBtn.addEventListener('click',()=>{download.hidden=true;startPlayback(true);});
+stopBtn.addEventListener('click',()=>{cancelAnimationFrame(raf);playing=false;recording=false;if(recorder&&recorder.state!=='inactive')recorder.stop();stream?.getTracks().forEach(tr=>tr.stop());stopBtn.disabled=true;previewBtn.disabled=false;statusEl.textContent='Dihentikan.';});
+</script>
+</body></html>
